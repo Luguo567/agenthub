@@ -34,7 +34,7 @@ function loadDotEnvFile(): void {
 }
 
 async function bootstrap(): Promise<void> {
-  loadDotEnvFile();
+  if (process.env.NODE_ENV !== 'test') loadDotEnvFile();
   const config = loadConfig();
 
   const adapter = new FastifyAdapter({
@@ -50,7 +50,7 @@ async function bootstrap(): Promise<void> {
   await app.register(cors, { origin: true });
   app.setGlobalPrefix('v1');
 
-  await app.listen(config.API_PORT, '0.0.0.0');
+  await app.listen(config.API_PORT, config.NODE_ENV === 'test' ? '127.0.0.1' : '0.0.0.0');
   // 结构化启动日志；后续统一到 logger 接口（ADR-004）
   console.log(
     JSON.stringify({
