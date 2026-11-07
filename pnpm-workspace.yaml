@@ -2,6 +2,10 @@ packages:
   - "apps/*"
   - "packages/*"
 
+# 统一 fastify 版本，避免插件与主依赖出现两份副本导致类型冲突
+overrides:
+  fastify: ^5.12.8
+
 # pnpm 12 默认不执行依赖的构建脚本；这里显式批准可信依赖（allowBuilds: 包名 -> 布尔）
 allowBuilds:
   "@prisma/client": true

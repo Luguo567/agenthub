@@ -1,0 +1,9 @@
+{
+  "/_not-found/page": "app/_not-found/page.js",
+  "/agents/[slug]/page": "app/agents/[slug]/page.js",
+  "/login/page": "app/login/page.js",
+  "/search/page": "app/search/page.js",
+  "/page": "app/page.js",
+  "/studio/page": "app/studio/page.js",
+  "/studio/agents/new/page": "app/studio/agents/new/page.js"
+}

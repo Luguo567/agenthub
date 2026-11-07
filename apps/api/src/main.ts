@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { NestFactory } from '@nestjs/core';
 import { FastifyAdapter, NestFastifyApplication } from '@nestjs/platform-fastify';
+import cors from '@fastify/cors';
 import { loadConfig } from '@agenthub/config';
 import { AppModule } from './app.module';
 
@@ -45,6 +46,8 @@ async function bootstrap(): Promise<void> {
   });
 
   const app = await NestFactory.create<NestFastifyApplication>(AppModule, adapter);
+  // 开发期允许本地前端跨域调用；生产按部署域名收紧
+  await app.register(cors, { origin: true });
   app.setGlobalPrefix('v1');
 
   await app.listen(config.API_PORT, '0.0.0.0');

@@ -160,5 +160,61 @@ const anon2Body = await anon2.json();
 check('发布+公开后匿名可见 200', anon2.status === 200 && anon2Body.moderationStatus === 'PUBLISHED', anon2Body);
 check('详情包含许可证模式', anon2Body.currentVersion?.license?.mode === 'personal_modification', anon2Body.currentVersion?.license);
 
+// 10. 阶段 B：搜索（可解释匹配 + 未验证声明标注）
+const searchRes = await fetch(`${BASE}/search/agents?q=${encodeURIComponent('练习计划')}`);
+const search = await searchRes.json();
+check('搜索 200', searchRes.status === 200, search);
+check('搜索命中 1 条', searchRes.status === 200 && search.total === 1, search);
+check(
+  '匹配理由可解释',
+  searchRes.status === 200 &&
+    search.items?.[0]?.match_reasons?.some((r) => ['标题匹配', '描述匹配', '任务类别匹配'].includes(r)),
+  search.items?.[0]?.match_reasons,
+);
+check(
+  '未验证声明被标注',
+  searchRes.status === 200 &&
+    search.items?.[0]?.unverified_claims?.some((c) => c.provider === 'glm' && c.model === 'glm-5.3-flash'),
+  search.items?.[0]?.unverified_claims,
+);
+
+const filterRes = await fetch(`${BASE}/search/agents?can_modify=true`);
+const filter = await filterRes.json();
+check('结构化筛选 can_modify 命中', filterRes.status === 200 && filter.items?.some((i) => i.id === agentId), filter);
+const wrongLicenseRes = await fetch(`${BASE}/search/agents?license=hosted_use`);
+const wrongLicense = await wrongLicenseRes.json();
+check(
+  '许可证筛选排除不匹配商品',
+  wrongLicenseRes.status === 200 && !wrongLicense.items?.some((i) => i.id === agentId),
+  wrongLicense,
+);
+
+// 11. 阶段 B：by-slug 详情 + 演示样例 + 工作台列表
+const slug = agent.slug;
+const bySlugRes = await fetch(`${BASE}/agents/by-slug/${slug}`, { headers: H_AUTH });
+const bySlug = await bySlugRes.json();
+check('by-slug 详情 200', bySlugRes.status === 200 && bySlug.id === agentId, bySlugRes.status);
+
+const demoRes = await fetch(`${BASE}/agent-versions/${versionId}/demos`, {
+  method: 'POST',
+  headers: H,
+  body: JSON.stringify({
+    input_schema: { type: 'object', properties: { instrument: { type: 'string' } } },
+    safe_input: { instrument: 'piano', student_level: 'beginner', available_minutes: 30 },
+  }),
+});
+check('创建演示 201', demoRes.status === 201, await demoRes.json());
+
+const bySlug2 = await fetch(`${BASE}/agents/by-slug/${slug}`, { headers: H_AUTH }).then((r) => r.json());
+check('详情包含演示样例', bySlug2.currentVersion?.demos?.length === 1, bySlug2.currentVersion?.demos);
+
+const studioRes = await fetch(`${BASE}/studio/agents`, { headers: H_AUTH });
+const studio = await studioRes.json();
+check(
+  '工作台列出我的商品（含未发布）',
+  studioRes.status === 200 && Array.isArray(studio) && studio.some((a) => a.id === agentId),
+  studioRes.status,
+);
+
 process.exitCode = failed ? 1 : 0;
 console.log(failed ? `\n冒烟未通过：${failed} 项失败` : '\n冒烟全部通过');

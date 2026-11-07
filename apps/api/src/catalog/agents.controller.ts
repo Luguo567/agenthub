@@ -34,6 +34,27 @@ export class AgentsController {
     return this.catalog.getAgent(actor ?? undefined, String(agentId));
   }
 
+  @Public()
+  @Get('agents/by-slug/:slug')
+  getBySlug(@CurrentUser() actor?: Actor, @Param('slug') slug?: string) {
+    return this.catalog.getAgentBySlug(actor ?? undefined, String(slug));
+  }
+
+  @Get('studio/agents')
+  listMine(@CurrentUser() actor?: Actor) {
+    return this.catalog.listMine(requireActor(actor));
+  }
+
+  @Post('agent-versions/:versionId/demos')
+  createDemo(
+    @CurrentUser() actor?: Actor,
+    @Param('versionId') versionId?: string,
+    @Body() body?: { input_schema?: unknown; safe_input?: unknown; output?: unknown },
+    @Req() req?: FastifyRequest,
+  ) {
+    return this.catalog.createDemo(requireActor(actor), String(versionId), body ?? {}, String(req!.id));
+  }
+
   @Patch('agents/:agentId')
   update(
     @CurrentUser() actor?: Actor,

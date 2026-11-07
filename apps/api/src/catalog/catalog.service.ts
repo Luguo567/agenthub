@@ -55,6 +55,19 @@ function licenseData(versionId: string, manifest: Manifest) {
   };
 }
 
+function claimsData(versionId: string, manifest: Manifest) {
+  // 每个具体模型一行声明；status='declared' 即"未验证"（设计文档 §4.2/§11）
+  return manifest.model_compatibility.flatMap((c) =>
+    c.models.map((model) => ({
+      agentVersionId: versionId,
+      provider: c.provider,
+      model,
+      runtime: manifest.runtime.kind,
+      status: c.status,
+    })),
+  );
+}
+
 @Injectable()
 export class CatalogService {
   constructor(
@@ -119,6 +132,7 @@ export class CatalogService {
         },
       });
       await tx.license.create({ data: licenseData(version.id, manifest) });
+      await tx.compatibilityClaim.createMany({ data: claimsData(version.id, manifest) });
       return tx.agent.update({
         where: { id: created.id },
         data: { currentVersionId: version.id },
@@ -142,7 +156,7 @@ export class CatalogService {
       where: { id: agentId },
       include: {
         versions: { orderBy: { createdAt: 'desc' } },
-        currentVersion: { include: { license: true } },
+        currentVersion: { include: { license: true, demos: true, compatibilityClaims: true } },
       },
     });
     if (!agent) throw new AppError('NOT_FOUND', 'Agent not found');
@@ -208,6 +222,7 @@ export class CatalogService {
         },
       });
       await tx.license.create({ data: licenseData(v.id, manifest) });
+      await tx.compatibilityClaim.createMany({ data: claimsData(v.id, manifest) });
       return v;
     });
     await this.audit.record({
@@ -324,5 +339,68 @@ export class CatalogService {
       metadata: { agentId: found.agent.id },
     });
     return { id: version.id, status: version.status };
+  }
+
+  /** 详情页按 slug 访问（游客可见性规则与 getAgent 一致） */
+  async getAgentBySlug(viewer: Actor | undefined, slug: string) {
+    const agent = await this.prisma.agent.findUnique({
+      where: { slug },
+      include: {
+        versions: { orderBy: { createdAt: 'desc' } },
+        currentVersion: { include: { license: true, demos: true, compatibilityClaims: true } },
+      },
+    });
+    if (!agent) throw new AppError('NOT_FOUND', 'Agent not found');
+    const privileged = viewer ? canManageAgent(viewer, agent) : false;
+    if (!privileged && !isPubliclyDiscoverable(agent)) {
+      throw new AppError('NOT_FOUND', 'Agent not found');
+    }
+    return agent;
+  }
+
+  /** 创作者工作台：我的全部商品（含未发布） */
+  async listMine(actor: Actor) {
+    return this.prisma.agent.findMany({
+      where: { ownerId: actor.id },
+      include: { currentVersion: { include: { license: true } } },
+      orderBy: { updatedAt: 'desc' },
+    });
+  }
+
+  async createDemo(
+    actor: Actor,
+    versionId: string,
+    body: { input_schema?: unknown; safe_input?: unknown; output?: unknown },
+    requestId: string,
+  ) {
+    const found = await this.requireVersion(versionId);
+    if (!canManageAgent(actor, found.agent)) {
+      throw new AppError('FORBIDDEN', 'Not the owner of this agent');
+    }
+    if (!body.input_schema || typeof body.input_schema !== 'object' || Array.isArray(body.input_schema)) {
+      throw new AppError('VALIDATION_ERROR', 'input_schema must be a JSON object');
+    }
+    if (!body.safe_input || typeof body.safe_input !== 'object' || Array.isArray(body.safe_input)) {
+      throw new AppError('VALIDATION_ERROR', 'safe_input must be a JSON object');
+    }
+    const demo = await this.prisma.demo.create({
+      data: {
+        agentVersionId: versionId,
+        inputSchema: body.input_schema as object,
+        safeInputJson: body.safe_input as object,
+        outputJson: body.output && typeof body.output === 'object' ? (body.output as object) : undefined,
+        createdBy: actor.id,
+        status: 'READY',
+      },
+    });
+    await this.audit.record({
+      actorId: actor.id,
+      action: 'demo.created',
+      resourceType: 'demo',
+      resourceId: demo.id,
+      requestId,
+      metadata: { agentId: found.agent.id },
+    });
+    return demo;
   }
 }
