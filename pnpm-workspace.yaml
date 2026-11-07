@@ -1,0 +1,10 @@
+packages:
+  - "apps/*"
+  - "packages/*"
+
+# pnpm 12 默认不执行依赖的构建脚本；这里显式批准可信依赖（allowBuilds: 包名 -> 布尔）
+allowBuilds:
+  "@prisma/client": true
+  "@prisma/engines": true
+  prisma: true
+  esbuild: true

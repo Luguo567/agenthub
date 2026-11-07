@@ -1,0 +1,328 @@
+import { Inject, Injectable } from '@nestjs/common';
+import { createHash } from 'node:crypto';
+import {
+  Actor,
+  AppError,
+  canManageAgent,
+  canReview,
+  isPubliclyDiscoverable,
+  Manifest,
+  ModerationStatus,
+  transitionAgentModeration,
+  transitionAgentVersion,
+  validateManifest,
+  VersionStatus,
+} from '@agenthub/domain';
+import { PrismaClient } from '@agenthub/db';
+import { PRISMA } from '../prisma/prisma.module';
+import { AuditService } from '../audit/audit.service';
+
+export interface CreateAgentBody {
+  manifest: unknown;
+  visibility?: 'PUBLIC' | 'UNLISTED' | 'PRIVATE';
+}
+
+export interface CreateVersionBody {
+  version?: string;
+  manifest: unknown;
+  release_notes?: string;
+}
+
+export interface UpdateAgentBody {
+  title?: string;
+  summary?: string;
+  visibility?: string;
+}
+
+const DEFAULT_SEMVER = '0.1.0';
+const VISIBILITIES = ['PUBLIC', 'UNLISTED', 'PRIVATE'];
+
+function contentHashOf(manifest: Manifest): string {
+  // MVP：对序列化后的 Manifest 取哈希。JSON.stringify 对同一对象键序稳定；
+  // 跨端规范化（键排序）在阶段 B 替换，替换后历史哈希不回填。
+  return createHash('sha256').update(JSON.stringify(manifest)).digest('hex');
+}
+
+function licenseData(versionId: string, manifest: Manifest) {
+  return {
+    agentVersionId: versionId,
+    mode: manifest.license.mode,
+    canDownload: manifest.license.can_download,
+    canModify: manifest.license.can_modify,
+    canExport: manifest.license.can_export ?? false,
+    canCommercializeOutput: manifest.license.can_commercialize_output,
+    termsMarkdown: manifest.license.terms_markdown ?? null,
+  };
+}
+
+@Injectable()
+export class CatalogService {
+  constructor(
+    @Inject(PRISMA) private readonly prisma: PrismaClient,
+    @Inject(AuditService) private readonly audit: AuditService,
+  ) {}
+
+  private requireValidManifest(input: unknown): Manifest {
+    const result = validateManifest(input);
+    if (!result.ok) {
+      // 设计文档 §15.1：无效 Manifest 返回具体字段错误
+      throw new AppError('VALIDATION_ERROR', 'Manifest validation failed', {
+        issues: result.issues,
+      });
+    }
+    return result.value;
+  }
+
+  private async requireAgent(agentId: string) {
+    const agent = await this.prisma.agent.findUnique({ where: { id: agentId } });
+    if (!agent) throw new AppError('NOT_FOUND', 'Agent not found');
+    return agent;
+  }
+
+  private async requireVersion(versionId: string) {
+    const version = await this.prisma.agentVersion.findUnique({
+      where: { id: versionId },
+      include: { agent: true },
+    });
+    if (!version) throw new AppError('NOT_FOUND', 'Agent version not found');
+    return version;
+  }
+
+  async createAgent(actor: Actor, input: CreateAgentBody, requestId: string) {
+    const manifest = this.requireValidManifest(input.manifest);
+    const slugTaken = await this.prisma.agent.findUnique({ where: { slug: manifest.slug } });
+    if (slugTaken) throw new AppError('CONFLICT', `Slug "${manifest.slug}" is already taken`);
+
+    const visibility = input.visibility ?? 'PRIVATE';
+    if (!VISIBILITIES.includes(visibility)) {
+      throw new AppError('VALIDATION_ERROR', 'visibility must be PUBLIC | UNLISTED | PRIVATE');
+    }
+
+    const agent = await this.prisma.$transaction(async (tx) => {
+      const created = await tx.agent.create({
+        data: {
+          ownerId: actor.id,
+          slug: manifest.slug,
+          title: manifest.display_name,
+          summary: manifest.summary,
+          artifactType: manifest.artifact_type,
+          visibility,
+        },
+      });
+      const version = await tx.agentVersion.create({
+        data: {
+          agentId: created.id,
+          version: DEFAULT_SEMVER,
+          manifestJson: manifest as object,
+          contentHash: contentHashOf(manifest),
+          releaseNotes: 'initial version',
+        },
+      });
+      await tx.license.create({ data: licenseData(version.id, manifest) });
+      return tx.agent.update({
+        where: { id: created.id },
+        data: { currentVersionId: version.id },
+        include: { currentVersion: true },
+      });
+    });
+
+    await this.audit.record({
+      actorId: actor.id,
+      action: 'agent.created',
+      resourceType: 'agent',
+      resourceId: agent.id,
+      requestId,
+      metadata: { slug: agent.slug, artifact_type: agent.artifactType },
+    });
+    return agent;
+  }
+
+  async getAgent(viewer: Actor | undefined, agentId: string) {
+    const agent = await this.prisma.agent.findUnique({
+      where: { id: agentId },
+      include: {
+        versions: { orderBy: { createdAt: 'desc' } },
+        currentVersion: { include: { license: true } },
+      },
+    });
+    if (!agent) throw new AppError('NOT_FOUND', 'Agent not found');
+    const privileged = viewer ? canManageAgent(viewer, agent) : false;
+    if (!privileged && !isPubliclyDiscoverable(agent)) {
+      // 对无权限者隐藏存在性，避免枚举（§15.2：未审核商品不能被公共获取）
+      throw new AppError('NOT_FOUND', 'Agent not found');
+    }
+    return agent;
+  }
+
+  async updateAgent(
+    actor: Actor,
+    agentId: string,
+    patch: UpdateAgentBody,
+    requestId: string,
+  ) {
+    const agent = await this.requireAgent(agentId);
+    if (!canManageAgent(actor, agent)) {
+      throw new AppError('FORBIDDEN', 'Not the owner of this agent');
+    }
+    const data: Record<string, unknown> = {};
+    if (patch.title !== undefined) data.title = String(patch.title);
+    if (patch.summary !== undefined) data.summary = String(patch.summary);
+    if (patch.visibility !== undefined) {
+      if (!VISIBILITIES.includes(patch.visibility)) {
+        throw new AppError('VALIDATION_ERROR', 'visibility must be PUBLIC | UNLISTED | PRIVATE');
+      }
+      data.visibility = patch.visibility;
+    }
+    const updated = await this.prisma.agent.update({ where: { id: agentId }, data });
+    await this.audit.record({
+      actorId: actor.id,
+      action: 'agent.updated',
+      resourceType: 'agent',
+      resourceId: agentId,
+      requestId,
+      metadata: patch,
+    });
+    return updated;
+  }
+
+  async createVersion(actor: Actor, agentId: string, body: CreateVersionBody, requestId: string) {
+    const agent = await this.requireAgent(agentId);
+    if (!canManageAgent(actor, agent)) {
+      throw new AppError('FORBIDDEN', 'Not the owner of this agent');
+    }
+    const manifest = this.requireValidManifest(body.manifest);
+    const version = String(body.version ?? DEFAULT_SEMVER);
+    const existing = await this.prisma.agentVersion.findUnique({
+      where: { agentId_version: { agentId, version } },
+    });
+    if (existing) throw new AppError('CONFLICT', `Version ${version} already exists`);
+
+    const created = await this.prisma.$transaction(async (tx) => {
+      const v = await tx.agentVersion.create({
+        data: {
+          agentId,
+          version,
+          manifestJson: manifest as object,
+          contentHash: contentHashOf(manifest),
+          releaseNotes: body.release_notes ?? null,
+        },
+      });
+      await tx.license.create({ data: licenseData(v.id, manifest) });
+      return v;
+    });
+    await this.audit.record({
+      actorId: actor.id,
+      action: 'agent_version.created',
+      resourceType: 'agent_version',
+      resourceId: created.id,
+      requestId,
+      metadata: { agentId, version },
+    });
+    return created;
+  }
+
+  async submitReview(actor: Actor, versionId: string, requestId: string) {
+    const found = await this.requireVersion(versionId);
+    if (!canManageAgent(actor, found.agent)) {
+      throw new AppError('FORBIDDEN', 'Not the owner of this agent');
+    }
+    const nextStatus = transitionAgentVersion(found.status as VersionStatus, 'IN_REVIEW');
+    const nextAgentStatus = transitionAgentModeration(
+      found.agent.moderationStatus as ModerationStatus,
+      'IN_REVIEW',
+    );
+    await this.prisma.$transaction([
+      this.prisma.agentVersion.update({ where: { id: versionId }, data: { status: nextStatus } }),
+      this.prisma.agent.update({
+        where: { id: found.agent.id },
+        data: { moderationStatus: nextAgentStatus },
+      }),
+    ]);
+    await this.audit.record({
+      actorId: actor.id,
+      action: 'agent_version.submitted',
+      resourceType: 'agent_version',
+      resourceId: versionId,
+      requestId,
+      metadata: { agentId: found.agent.id },
+    });
+    return { id: versionId, status: nextStatus };
+  }
+
+  async publish(actor: Actor, versionId: string, requestId: string) {
+    if (!canReview(actor)) throw new AppError('FORBIDDEN', 'Reviewer or admin required');
+    const found = await this.requireVersion(versionId);
+    const nextStatus = transitionAgentVersion(found.status as VersionStatus, 'PUBLISHED');
+    const nextAgentStatus = transitionAgentModeration(
+      found.agent.moderationStatus as ModerationStatus,
+      'PUBLISHED',
+    );
+    const now = new Date();
+    await this.prisma.$transaction([
+      this.prisma.agentVersion.update({
+        where: { id: versionId },
+        data: { status: nextStatus, publishedAt: now },
+      }),
+      this.prisma.agent.update({
+        where: { id: found.agent.id },
+        data: { moderationStatus: nextAgentStatus, currentVersionId: versionId },
+      }),
+    ]);
+    await this.audit.record({
+      actorId: actor.id,
+      action: 'agent_version.published',
+      resourceType: 'agent_version',
+      resourceId: versionId,
+      requestId,
+      metadata: { agentId: found.agent.id },
+    });
+    return { id: versionId, status: nextStatus };
+  }
+
+  async reject(actor: Actor, versionId: string, reason: string, requestId: string) {
+    if (!canReview(actor)) throw new AppError('FORBIDDEN', 'Reviewer or admin required');
+    const found = await this.requireVersion(versionId);
+    const nextStatus = transitionAgentVersion(found.status as VersionStatus, 'REJECTED');
+    const nextAgentStatus = transitionAgentModeration(
+      found.agent.moderationStatus as ModerationStatus,
+      'REJECTED',
+    );
+    await this.prisma.$transaction([
+      this.prisma.agentVersion.update({ where: { id: versionId }, data: { status: nextStatus } }),
+      this.prisma.agent.update({
+        where: { id: found.agent.id },
+        data: { moderationStatus: nextAgentStatus },
+      }),
+    ]);
+    await this.audit.record({
+      actorId: actor.id,
+      action: 'agent_version.rejected',
+      resourceType: 'agent_version',
+      resourceId: versionId,
+      requestId,
+      metadata: { agentId: found.agent.id, reason },
+    });
+    return { id: versionId, status: nextStatus };
+  }
+
+  async deprecate(actor: Actor, versionId: string, requestId: string) {
+    const found = await this.requireVersion(versionId);
+    if (!canManageAgent(actor, found.agent) && !canReview(actor)) {
+      throw new AppError('FORBIDDEN', 'Owner, reviewer or admin required');
+    }
+    const nextStatus = transitionAgentVersion(found.status as VersionStatus, 'DEPRECATED');
+    const version = await this.prisma.agentVersion.update({
+      where: { id: versionId },
+      data: { status: nextStatus, deprecatedAt: new Date() },
+    });
+    await this.audit.record({
+      actorId: actor.id,
+      action: 'agent_version.deprecated',
+      resourceType: 'agent_version',
+      resourceId: versionId,
+      requestId,
+      metadata: { agentId: found.agent.id },
+    });
+    return { id: version.id, status: version.status };
+  }
+}

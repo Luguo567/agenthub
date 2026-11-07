@@ -1,0 +1,21 @@
+{
+  "name": "agenthub",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "build": "pnpm -r build",
+    "dev:api": "pnpm --filter @agenthub/api dev",
+    "test": "vitest run",
+    "db:generate": "pnpm --filter @agenthub/db db:generate",
+    "db:migrate": "pnpm --filter @agenthub/db db:migrate"
+  },
+  "dependencies": {
+    "@agenthub/config": "workspace:*",
+    "@agenthub/db": "workspace:*",
+    "@agenthub/domain": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.3",
+    "vitest": "^2.1.8"
+  }
+}

@@ -1,0 +1,280 @@
+// AgentHub Phase A schema —— 设计文档 §8.1/§8.2/§8.4 的身份、商品、信任与审计表。
+// 订单/Entitlement/Run/usage（§8.3）在阶段 C/D 以增量迁移加入，命名保持兼容。
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  USER
+  CREATOR
+  REVIEWER
+  ADMIN
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+enum Visibility {
+  PUBLIC
+  UNLISTED
+  PRIVATE
+}
+
+enum ModerationStatus {
+  DRAFT
+  IN_REVIEW
+  PUBLISHED
+  REJECTED
+  DELISTED
+}
+
+enum VersionStatus {
+  DRAFT
+  IN_REVIEW
+  PUBLISHED
+  REJECTED
+  DEPRECATED
+}
+
+enum LicenseMode {
+  view_only
+  hosted_use
+  personal_modification
+  commercial_use
+  custom_license
+}
+
+enum CommercialChoice {
+  allowed
+  not_allowed
+  creator_defined
+}
+
+enum CompatibilityStatus {
+  declared
+  tested
+  verified
+  deprecated
+}
+
+enum DemoStatus {
+  PENDING
+  READY
+  FAILED
+}
+
+model User {
+  id           String     @id @default(cuid())
+  email        String     @unique
+  passwordHash String     @map("password_hash")
+  displayName  String     @map("display_name")
+  role         UserRole   @default(USER)
+  status       UserStatus @default(ACTIVE)
+  createdAt    DateTime   @default(now()) @map("created_at")
+
+  apiKeys        ApiKey[]
+  agents         Agent[]              @relation("AgentOwner")
+  orgOwned       Organization[]       @relation("OrgOwner")
+  orgMemberships OrganizationMember[]
+  auditLogs      AuditLog[]
+
+  @@map("users")
+}
+
+model Organization {
+  id        String   @id @default(cuid())
+  name      String
+  slug      String   @unique
+  ownerId   String   @map("owner_id")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  owner   User                 @relation("OrgOwner", fields: [ownerId], references: [id])
+  members OrganizationMember[]
+  agents  Agent[]
+
+  @@map("organizations")
+}
+
+model OrganizationMember {
+  organizationId String   @map("organization_id")
+  userId         String   @map("user_id")
+  role           String
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+  user         User         @relation(fields: [userId], references: [id])
+
+  @@id([organizationId, userId])
+  @@map("organization_members")
+}
+
+model ApiKey {
+  id         String    @id @default(cuid())
+  userId     String    @map("user_id")
+  name       String
+  keyHash    String    @unique @map("key_hash")
+  scopes     String[]
+  lastUsedAt DateTime? @map("last_used_at")
+  revokedAt  DateTime? @map("revoked_at")
+  createdAt  DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@index([userId])
+  @@map("api_keys")
+}
+
+model Agent {
+  id               String           @id @default(cuid())
+  ownerId          String           @map("owner_id")
+  organizationId   String?          @map("organization_id")
+  slug             String           @unique
+  title            String
+  summary          String
+  artifactType     String           @map("artifact_type")
+  visibility       Visibility       @default(PRIVATE)
+  moderationStatus ModerationStatus @default(DRAFT) @map("moderation_status")
+  currentVersionId String?          @map("current_version_id")
+  createdAt        DateTime         @default(now()) @map("created_at")
+  updatedAt        DateTime         @updatedAt @map("updated_at")
+
+  owner          User           @relation("AgentOwner", fields: [ownerId], references: [id])
+  organization   Organization?  @relation(fields: [organizationId], references: [id])
+  versions       AgentVersion[] @relation("AgentVersions")
+  currentVersion AgentVersion?  @relation("AgentCurrentVersion", fields: [currentVersionId], references: [id])
+
+  @@index([ownerId])
+  @@index([moderationStatus, visibility])
+  @@map("agents")
+}
+
+model AgentVersion {
+  id           String        @id @default(cuid())
+  agentId      String        @map("agent_id")
+  version      String
+  manifestJson Json          @map("manifest_json")
+  contentHash  String        @map("content_hash")
+  status       VersionStatus @default(DRAFT)
+  releaseNotes String?       @map("release_notes")
+  createdAt    DateTime      @default(now()) @map("created_at")
+  publishedAt  DateTime?     @map("published_at")
+  deprecatedAt DateTime?     @map("deprecated_at")
+
+  agent               Agent                @relation("AgentVersions", fields: [agentId], references: [id])
+  currentForAgents    Agent[]              @relation("AgentCurrentVersion")
+  license             License?
+  assets              AgentAsset[]
+  compatibilityClaims CompatibilityClaim[]
+  demos               Demo[]
+  dependencies        AgentDependency[]
+
+  @@unique([agentId, version])
+  @@index([agentId])
+  @@map("agent_versions")
+}
+
+model AgentAsset {
+  id             String   @id @default(cuid())
+  agentVersionId String   @map("agent_version_id")
+  assetType      String   @map("asset_type")
+  objectKey      String   @map("object_key")
+  checksum       String
+  sizeBytes      Int      @map("size_bytes")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  agentVersion AgentVersion @relation(fields: [agentVersionId], references: [id])
+
+  @@index([agentVersionId])
+  @@map("agent_assets")
+}
+
+model CompatibilityClaim {
+  id             String              @id @default(cuid())
+  agentVersionId String              @map("agent_version_id")
+  provider       String
+  model          String
+  runtime        String
+  status         CompatibilityStatus @default(declared)
+  testedAt       DateTime?           @map("tested_at")
+  evidenceJson   Json?               @map("evidence_json")
+  failureNotes   String?             @map("failure_notes")
+
+  agentVersion AgentVersion @relation(fields: [agentVersionId], references: [id])
+
+  @@index([agentVersionId])
+  @@map("compatibility_claims")
+}
+
+model License {
+  id                     String           @id @default(cuid())
+  agentVersionId         String           @unique @map("agent_version_id")
+  mode                   LicenseMode
+  canDownload            Boolean          @default(false) @map("can_download")
+  canModify              Boolean          @default(false) @map("can_modify")
+  canExport              Boolean          @default(false) @map("can_export")
+  canCommercializeOutput CommercialChoice @default(creator_defined) @map("can_commercialize_output")
+  termsMarkdown          String?          @map("terms_markdown")
+
+  agentVersion AgentVersion @relation(fields: [agentVersionId], references: [id])
+
+  @@map("licenses")
+}
+
+model Demo {
+  id             String     @id @default(cuid())
+  agentVersionId String     @map("agent_version_id")
+  inputSchema    Json       @map("input_schema")
+  safeInputJson  Json       @map("safe_input_json")
+  outputJson     Json?      @map("output_json")
+  mediaUrl       String?    @map("media_url")
+  createdBy      String     @map("created_by")
+  status         DemoStatus @default(PENDING)
+  createdAt      DateTime   @default(now()) @map("created_at")
+
+  agentVersion AgentVersion @relation(fields: [agentVersionId], references: [id])
+
+  @@index([agentVersionId])
+  @@map("demos")
+}
+
+model AgentDependency {
+  id               String   @id @default(cuid())
+  agentVersionId   String   @map("agent_version_id")
+  dependencyType   String   @map("dependency_type")
+  name             String
+  versionConstraint String? @map("version_constraint")
+  requiredScope    String?  @map("required_scope")
+  allowlisted      Boolean  @default(false)
+  notes            String?
+
+  agentVersion AgentVersion @relation(fields: [agentVersionId], references: [id])
+
+  @@index([agentVersionId])
+  @@map("dependencies")
+}
+
+model AuditLog {
+  id           String   @id @default(cuid())
+  actorId      String?  @map("actor_id")
+  action       String
+  resourceType String   @map("resource_type")
+  resourceId   String?  @map("resource_id")
+  requestId    String?  @map("request_id")
+  ipHash       String?  @map("ip_hash")
+  metadataJson Json?    @map("metadata_json")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  actor User? @relation(fields: [actorId], references: [id])
+
+  @@index([createdAt])
+  @@index([actorId])
+  @@map("audit_logs")
+}
