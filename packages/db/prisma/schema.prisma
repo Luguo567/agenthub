@@ -71,6 +71,14 @@ enum DemoStatus {
   FAILED
 }
 
+enum RunStatus {
+  queued
+  running
+  succeeded
+  failed
+  cancelled
+}
+
 model User {
   id           String     @id @default(cuid())
   email        String     @unique
@@ -85,6 +93,7 @@ model User {
   orgOwned       Organization[]       @relation("OrgOwner")
   orgMemberships OrganizationMember[]
   auditLogs      AuditLog[]
+  runs           Run[]
 
   @@map("users")
 }
@@ -175,6 +184,7 @@ model AgentVersion {
   compatibilityClaims CompatibilityClaim[]
   demos               Demo[]
   dependencies        AgentDependency[]
+  runs                Run[]
 
   @@unique([agentId, version])
   @@index([agentId])
@@ -277,4 +287,49 @@ model AuditLog {
   @@index([createdAt])
   @@index([actorId])
   @@map("audit_logs")
+}
+
+model Run {
+  id              String    @id @default(cuid())
+  requesterId     String    @map("requester_id")
+  agentVersionId  String    @map("agent_version_id")
+  provider        String
+  model           String
+  status          RunStatus @default(queued)
+  inputHash       String    @map("input_hash")
+  inputJson       Json      @map("input_json")
+  outputJson      Json?     @map("output_json")
+  errorCode       String?   @map("error_code")
+  errorMessage    String?   @map("error_message")
+  traceId         String?   @map("trace_id")
+  startedAt       DateTime? @map("started_at")
+  finishedAt      DateTime? @map("finished_at")
+  createdAt       DateTime  @default(now()) @map("created_at")
+
+  requester    User         @relation(fields: [requesterId], references: [id])
+  agentVersion AgentVersion @relation(fields: [agentVersionId], references: [id])
+  usageEvents  UsageEvent[]
+
+  @@index([requesterId])
+  @@index([agentVersionId])
+  @@map("runs")
+}
+
+model UsageEvent {
+  id                    String   @id @default(cuid())
+  runId                 String   @map("run_id")
+  provider              String
+  model                 String
+  stepName              String?  @map("step_name")
+  inputTokens           Int?     @map("input_tokens")
+  outputTokens          Int?     @map("output_tokens")
+  toolCalls             Int      @default(0) @map("tool_calls")
+  durationMs            Int      @map("duration_ms")
+  providerCostReference Json?    @map("provider_cost_reference")
+  createdAt             DateTime @default(now()) @map("created_at")
+
+  run Run @relation(fields: [runId], references: [id])
+
+  @@index([runId])
+  @@map("usage_events")
 }

@@ -1,7 +1,8 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { apiFetch, HttpError } from '@/lib/api';
+import { useRouter } from 'next/navigation';
+import { apiFetch, HttpError, getToken } from '@/lib/api';
 
 interface Manifest {
   display_name: string;
@@ -24,11 +25,14 @@ interface DetailAgent {
   moderationStatus: string;
   owner: { displayName: string };
   createdAt: string;
+  /** 服务端给出的可用性（规格 §3/§7） */
+  capabilities: { can_run: boolean; can_download: boolean; can_modify: boolean };
   versions: { id: string; version: string; status: string; releaseNotes?: string; createdAt: string; publishedAt?: string }[];
   currentVersion: {
     id: string;
     version: string;
-    manifestJson: Manifest;
+    /** 公共视图为白名单子集；属主视图为完整 Manifest */
+    manifest: Manifest;
     license: {
       mode: string;
       canDownload: boolean;
@@ -61,6 +65,106 @@ function Section({ title, children }: { title: string; children: React.ReactNode
   );
 }
 
+/** 免费商品的试运行面板：按 manifest.inputs 动态生成表单 */
+function TrialPanel({ agent }: { agent: DetailAgent }) {
+  const router = useRouter();
+  // 公共视图为白名单子集、属主视图为完整 Manifest——两者都包含 inputs/pricing，试运行够用
+  const manifest = agent.currentVersion?.manifest;
+  const [values, setValues] = useState<Record<string, string | boolean>>({});
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  // can_run 由服务端给出（当前公开版本处于 PUBLISHED 才可运行，弃用后自动关闭）
+  const canTrial = agent.capabilities?.can_run === true && manifest?.pricing?.mode === 'free';
+  if (!canTrial || !manifest) return null;
+
+  async function run() {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await apiFetch<{ id: string }>('/runs', {
+        body: { agent_version_id: agent.currentVersion?.id, input: values },
+      });
+      router.push(`/run/${res.id}`);
+    } catch (err) {
+      if (err instanceof HttpError) {
+        if (err.status === 401) setError('请先登录再试运行。');
+        else if (err.status === 402) setError('该商品非免费，购买功能上线后开放运行。');
+        else setError(err.body.error.message);
+      } else {
+        setError(String(err));
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Section title="试运行（免费）">
+      <div className="space-y-3 rounded-xl border bg-white p-4">
+        {manifest.inputs.map((f) => {
+          const v = values[f.name];
+          if (f.type === 'boolean') {
+            return (
+              <label key={f.name} className="flex items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={v === true}
+                  onChange={(e) => setValues({ ...values, [f.name]: e.target.checked })}
+                />
+                <span className="font-mono text-xs">{f.name}</span>
+                {f.required && <span className="text-xs text-red-500">*</span>}
+              </label>
+            );
+          }
+          const common =
+            'w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-gray-900';
+          return (
+            <div key={f.name}>
+              <label className="mb-1 block text-xs text-gray-600">
+                <span className="font-mono">{f.name}</span>
+                <span className="ml-1 text-gray-400">({f.type})</span>
+                {f.required && <span className="ml-1 text-red-500">*</span>}
+              </label>
+              {f.type === 'markdown' || (f.type === 'string' && typeof v === 'string' && v.length > 60) ? (
+                <textarea
+                  className={common}
+                  rows={3}
+                  value={(v as string) ?? ''}
+                  onChange={(e) => setValues({ ...values, [f.name]: e.target.value })}
+                />
+              ) : (
+                <input
+                  className={common}
+                  type={f.type === 'integer' || f.type === 'number' ? 'number' : 'text'}
+                  value={(v as string) ?? ''}
+                  onChange={(e) => setValues({ ...values, [f.name]: e.target.value })}
+                />
+              )}
+            </div>
+          );
+        })}
+        {error && <p className="text-sm text-red-600">{error}</p>}
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={run}
+            disabled={busy}
+            className="rounded-lg bg-gray-900 px-5 py-2 text-sm text-white hover:bg-gray-700 disabled:opacity-50"
+          >
+            {busy ? '运行中…' : '运行'}
+          </button>
+          {!getToken() && (
+            <span className="text-xs text-gray-500">
+              未登录——<a href="/login" className="underline">先登录</a>后可运行。
+            </span>
+          )}
+        </div>
+      </div>
+    </Section>
+  );
+}
+
 export default function DetailClient({ slug }: { slug: string }) {
   const [agent, setAgent] = useState<DetailAgent | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -85,7 +189,7 @@ export default function DetailClient({ slug }: { slug: string }) {
   if (error) return <p className="rounded-xl border border-dashed p-10 text-center text-gray-500">{error}</p>;
   if (!agent) return <p className="text-gray-500">加载中…</p>;
 
-  const manifest = agent.currentVersion?.manifestJson;
+  const manifest = agent.currentVersion?.manifest;
   const license = agent.currentVersion?.license;
   const claims = agent.currentVersion?.compatibilityClaims ?? [];
   const demos = agent.currentVersion?.demos ?? [];
@@ -117,6 +221,8 @@ export default function DetailClient({ slug }: { slug: string }) {
           ))}
         </div>
       ) : null}
+
+      <TrialPanel agent={agent} />
 
       <Section title="输入">
         <table className="w-full text-sm">

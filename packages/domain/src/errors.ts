@@ -14,6 +14,7 @@ export const ERROR_CODES = [
   'ENTITLEMENT_REQUIRED',
   'APPROVAL_REQUIRED',
   'RATE_LIMITED',
+  'PROVIDER_ERROR',
   'INTERNAL',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
@@ -28,6 +29,7 @@ const HTTP_STATUS: Record<ErrorCode, number> = {
   ENTITLEMENT_REQUIRED: 402,
   APPROVAL_REQUIRED: 403,
   RATE_LIMITED: 429,
+  PROVIDER_ERROR: 502,
   INTERNAL: 500,
 };
 

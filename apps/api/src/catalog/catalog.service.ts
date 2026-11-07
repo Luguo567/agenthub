@@ -8,12 +8,13 @@ import {
   isPubliclyDiscoverable,
   Manifest,
   ModerationStatus,
+  publicManifestOf,
   transitionAgentModeration,
   transitionAgentVersion,
   validateManifest,
   VersionStatus,
 } from '@agenthub/domain';
-import { PrismaClient } from '@agenthub/db';
+import { Prisma, PrismaClient } from '@agenthub/db';
 import { PRISMA } from '../prisma/prisma.module';
 import { AuditService } from '../audit/audit.service';
 
@@ -66,6 +67,100 @@ function claimsData(versionId: string, manifest: Manifest) {
       status: c.status,
     })),
   );
+}
+
+// ---------- 公共 / 特权详情视图（App+网页端规格 §7、§8） ----------
+
+const DETAIL_INCLUDE = {
+  owner: { select: { displayName: true } },
+  versions: {
+    orderBy: { createdAt: 'desc' },
+    include: { license: true, compatibilityClaims: true, demos: true },
+  },
+  currentVersion: { include: { license: true, compatibilityClaims: true, demos: true } },
+} satisfies Prisma.AgentInclude;
+
+type DetailAgentRow = Prisma.AgentGetPayload<{ include: typeof DETAIL_INCLUDE }>;
+type DetailVersionRow = DetailAgentRow['currentVersion'] & {
+  license: NonNullable<DetailAgentRow['currentVersion']>['license'];
+  compatibilityClaims: NonNullable<DetailAgentRow['currentVersion']>['compatibilityClaims'];
+  demos: NonNullable<DetailAgentRow['currentVersion']>['demos'];
+};
+
+/** 游客可见的版本 = 曾公开发布过的版本；草稿/待审/驳回版本一律隐藏（规格 §8） */
+const PUBLIC_VERSION_STATUSES = ['PUBLISHED', 'DEPRECATED'];
+
+function versionView(
+  v: DetailVersionRow,
+  privileged: boolean,
+): Record<string, unknown> {
+  const manifest = v.manifestJson as unknown as Manifest;
+  return {
+    id: v.id,
+    version: v.version,
+    status: v.status,
+    releaseNotes: v.releaseNotes,
+    createdAt: v.createdAt,
+    publishedAt: v.publishedAt,
+    deprecatedAt: v.deprecatedAt,
+    // 特权视图（属主/管理员）返回完整 Manifest；公共视图走白名单（规格 §8）
+    manifest: privileged ? manifest : publicManifestOf(manifest),
+    license: v.license
+      ? {
+          mode: v.license.mode,
+          canDownload: v.license.canDownload,
+          canModify: v.license.canModify,
+          canExport: v.license.canExport,
+          canCommercializeOutput: v.license.canCommercializeOutput,
+          termsMarkdown: v.license.termsMarkdown,
+        }
+      : null,
+    compatibilityClaims: v.compatibilityClaims.map((c) => ({
+      provider: c.provider,
+      model: c.model,
+      status: c.status,
+      testedAt: c.testedAt,
+      // 验证失败备注可能含内部排查信息，公共视图不返回
+      failureNotes: privileged ? c.failureNotes : null,
+    })),
+    // mediaUrl 等对象存储引用不进入公共 DTO
+    demos: v.demos.map((d) => ({
+      id: d.id,
+      inputSchema: d.inputSchema,
+      safeInputJson: d.safeInputJson,
+      outputJson: d.outputJson,
+      status: d.status,
+    })),
+  };
+}
+
+function agentView(agent: DetailAgentRow, privileged: boolean): Record<string, unknown> {
+  const currentVisible =
+    agent.currentVersion &&
+    (privileged || PUBLIC_VERSION_STATUSES.includes(agent.currentVersion.status));
+  return {
+    id: agent.id,
+    slug: agent.slug,
+    title: agent.title,
+    summary: agent.summary,
+    artifactType: agent.artifactType,
+    visibility: agent.visibility,
+    moderationStatus: agent.moderationStatus,
+    createdAt: agent.createdAt,
+    updatedAt: agent.updatedAt,
+    owner: { displayName: agent.owner?.displayName ?? null },
+    versions: (privileged
+      ? agent.versions
+      : agent.versions.filter((v) => PUBLIC_VERSION_STATUSES.includes(v.status))
+    ).map((v) => versionView(v as DetailVersionRow, privileged)),
+    currentVersion: currentVisible ? versionView(agent.currentVersion as DetailVersionRow, privileged) : null,
+    // 可用性由服务端给出（规格 §3/§7）：当前公开版本处于已发布状态才可运行
+    capabilities: {
+      can_run: agent.currentVersion?.status === 'PUBLISHED',
+      can_download: agent.currentVersion?.license?.canDownload ?? false,
+      can_modify: agent.currentVersion?.license?.canModify ?? false,
+    },
+  };
 }
 
 @Injectable()
@@ -154,10 +249,7 @@ export class CatalogService {
   async getAgent(viewer: Actor | undefined, agentId: string) {
     const agent = await this.prisma.agent.findUnique({
       where: { id: agentId },
-      include: {
-        versions: { orderBy: { createdAt: 'desc' } },
-        currentVersion: { include: { license: true, demos: true, compatibilityClaims: true } },
-      },
+      include: DETAIL_INCLUDE,
     });
     if (!agent) throw new AppError('NOT_FOUND', 'Agent not found');
     const privileged = viewer ? canManageAgent(viewer, agent) : false;
@@ -165,7 +257,7 @@ export class CatalogService {
       // 对无权限者隐藏存在性，避免枚举（§15.2：未审核商品不能被公共获取）
       throw new AppError('NOT_FOUND', 'Agent not found');
     }
-    return agent;
+    return agentView(agent, privileged);
   }
 
   async updateAgent(
@@ -242,10 +334,11 @@ export class CatalogService {
       throw new AppError('FORBIDDEN', 'Not the owner of this agent');
     }
     const nextStatus = transitionAgentVersion(found.status as VersionStatus, 'IN_REVIEW');
-    const nextAgentStatus = transitionAgentModeration(
-      found.agent.moderationStatus as ModerationStatus,
-      'IN_REVIEW',
-    );
+    // 规格 §8：商品公开状态与版本审核状态分离。已发布商品提审新版本时保持 PUBLISHED，
+    // 旧公开版继续可见；只有未公开的商品（DRAFT/REJECTED/DELISTED）才整体进入审核态。
+    const agentStatus = found.agent.moderationStatus as ModerationStatus;
+    const nextAgentStatus =
+      agentStatus === 'PUBLISHED' ? agentStatus : transitionAgentModeration(agentStatus, 'IN_REVIEW');
     await this.prisma.$transaction([
       this.prisma.agentVersion.update({ where: { id: versionId }, data: { status: nextStatus } }),
       this.prisma.agent.update({
@@ -268,10 +361,10 @@ export class CatalogService {
     if (!canReview(actor)) throw new AppError('FORBIDDEN', 'Reviewer or admin required');
     const found = await this.requireVersion(versionId);
     const nextStatus = transitionAgentVersion(found.status as VersionStatus, 'PUBLISHED');
-    const nextAgentStatus = transitionAgentModeration(
-      found.agent.moderationStatus as ModerationStatus,
-      'PUBLISHED',
-    );
+    // 已发布商品发布 v2：商品保持 PUBLISHED，同事务切换公开指针到新版本（规格 §4.1/§8）
+    const agentStatus = found.agent.moderationStatus as ModerationStatus;
+    const nextAgentStatus =
+      agentStatus === 'PUBLISHED' ? agentStatus : transitionAgentModeration(agentStatus, 'PUBLISHED');
     const now = new Date();
     await this.prisma.$transaction([
       this.prisma.agentVersion.update({
@@ -298,10 +391,10 @@ export class CatalogService {
     if (!canReview(actor)) throw new AppError('FORBIDDEN', 'Reviewer or admin required');
     const found = await this.requireVersion(versionId);
     const nextStatus = transitionAgentVersion(found.status as VersionStatus, 'REJECTED');
-    const nextAgentStatus = transitionAgentModeration(
-      found.agent.moderationStatus as ModerationStatus,
-      'REJECTED',
-    );
+    // 已发布商品的 v2 被驳回：商品保持 PUBLISHED，v1 继续公开（规格 §8）
+    const agentStatus = found.agent.moderationStatus as ModerationStatus;
+    const nextAgentStatus =
+      agentStatus === 'PUBLISHED' ? agentStatus : transitionAgentModeration(agentStatus, 'REJECTED');
     await this.prisma.$transaction([
       this.prisma.agentVersion.update({ where: { id: versionId }, data: { status: nextStatus } }),
       this.prisma.agent.update({
@@ -345,17 +438,14 @@ export class CatalogService {
   async getAgentBySlug(viewer: Actor | undefined, slug: string) {
     const agent = await this.prisma.agent.findUnique({
       where: { slug },
-      include: {
-        versions: { orderBy: { createdAt: 'desc' } },
-        currentVersion: { include: { license: true, demos: true, compatibilityClaims: true } },
-      },
+      include: DETAIL_INCLUDE,
     });
     if (!agent) throw new AppError('NOT_FOUND', 'Agent not found');
     const privileged = viewer ? canManageAgent(viewer, agent) : false;
     if (!privileged && !isPubliclyDiscoverable(agent)) {
       throw new AppError('NOT_FOUND', 'Agent not found');
     }
-    return agent;
+    return agentView(agent, privileged);
   }
 
   /** 创作者工作台：我的全部商品（含未发布） */
@@ -376,6 +466,13 @@ export class CatalogService {
     const found = await this.requireVersion(versionId);
     if (!canManageAgent(actor, found.agent)) {
       throw new AppError('FORBIDDEN', 'Not the owner of this agent');
+    }
+    // 规格 §8：已发布/已弃用版本的样例随版本冻结，追加未审核样例必须创建新版本
+    if (found.status === 'PUBLISHED' || found.status === 'DEPRECATED') {
+      throw new AppError(
+        'CONFLICT',
+        'Published or deprecated versions are frozen; create a new version to add samples',
+      );
     }
     if (!body.input_schema || typeof body.input_schema !== 'object' || Array.isArray(body.input_schema)) {
       throw new AppError('VALIDATION_ERROR', 'input_schema must be a JSON object');

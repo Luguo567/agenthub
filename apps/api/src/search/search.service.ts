@@ -35,7 +35,9 @@ export class SearchService {
     };
     if (p.artifact_type) where.artifactType = p.artifact_type;
 
-    const cvFilter: Prisma.AgentWhereInput['currentVersion'] = {};
+    // 规格 §8：搜索候选检查公开版本状态——当前公开版本必须处于已发布状态
+    //（弃用后即使商品仍 PUBLISHED 也不出现在搜索结果）
+    const cvFilter: Prisma.AgentWhereInput['currentVersion'] = { status: 'PUBLISHED' };
     const licenseFilter: Prisma.LicenseWhereInput = {};
     if (p.license) licenseFilter.mode = p.license as LicenseMode;
     if (p.can_download === 'true') licenseFilter.canDownload = true;
@@ -50,9 +52,7 @@ export class SearchService {
       // 定价模式存在版本 Manifest 里（Agent 表无该列）
       cvFilter.manifestJson = { path: ['pricing', 'mode'], equals: p.pricing };
     }
-    if (Object.keys(cvFilter).length > 0) {
-      where.currentVersion = cvFilter;
-    }
+    where.currentVersion = cvFilter;
     if (q) {
       where.OR = [
         { title: { contains: q, mode: 'insensitive' } },
@@ -61,14 +61,14 @@ export class SearchService {
       ];
     }
 
-    // 先取回候选再打分排序（MVP 数据量小；分页在排序结果上切片）
+    // 先取回候选再打分排序（MVP 数据量小，全量取回保证 total 真实；
+    // 规格禁止用固定候选截断伪装全量总数。数据量上来后换 pg_trgm/语义检索再做下推）
     const agents = await this.prisma.agent.findMany({
       where,
       include: {
         owner: { select: { displayName: true } },
         currentVersion: { include: { license: true, compatibilityClaims: true } },
       },
-      take: 200,
     });
 
     const ql = q.toLowerCase();

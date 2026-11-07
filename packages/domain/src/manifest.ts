@@ -24,6 +24,23 @@ const ioField = z.object({
   description: z.string().max(500).optional(),
 });
 
+/**
+ * 声明式 Workflow 的 LLM 步骤（阶段 C）。
+ * prompt_template 属于创作者上传内容——按不可信输入处理（设计文档 §12.1）：
+ * Runner 永远把它放进 user 消息，系统消息由平台固定，模板无法越权改写。
+ * 变量语法 {{name}}；input_mapping 值形如 'input.xxx' 或 'steps.yyy'。
+ */
+const llmStep = z.object({
+  type: z.literal('llm'),
+  name: z
+    .string()
+    .min(1)
+    .max(64)
+    .regex(/^[a-zA-Z_][a-zA-Z0-9_]*$/, 'must be a identifier (letters, digits, underscore)'),
+  prompt_template: z.string().min(1).max(20000),
+  input_mapping: z.record(z.string(), z.string().max(200)).default({}),
+});
+
 export const manifestSchema = z.object({
   schema_version: z.literal(MANIFEST_SCHEMA_VERSION),
   slug: z
@@ -50,6 +67,11 @@ export const manifestSchema = z.object({
     kind: z.enum(RUNTIME_KINDS),
     network: z.enum(NETWORK_POLICIES),
   }),
+  workflow: z
+    .object({
+      steps: z.array(llmStep).min(1).max(10),
+    })
+    .optional(),
   dependencies: z
     .array(
       z.object({
