@@ -1,9 +1,0 @@
-{
-  "/_not-found/page": "/_not-found",
-  "/agents/[slug]/page": "/agents/[slug]",
-  "/login/page": "/login",
-  "/search/page": "/search",
-  "/page": "/",
-  "/studio/page": "/studio",
-  "/studio/agents/new/page": "/studio/agents/new"
-}
