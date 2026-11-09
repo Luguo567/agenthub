@@ -4,6 +4,7 @@ import { Actor, AppError, UserRole } from '@agenthub/domain';
 import type { FastifyRequest } from 'fastify';
 import { AuthService } from './auth.service';
 import { IS_PUBLIC_KEY } from '../common/decorators';
+import { AUTH_COOKIE_NAME, readCookie } from './auth-cookie';
 
 /**
  * 全局 JWT 守卫：解析 Bearer token 并挂到 request.user。
@@ -24,9 +25,17 @@ export class JwtGuard implements CanActivate {
     ]);
     const request = context.switchToHttp().getRequest<FastifyRequest & { user?: Actor }>();
     const header = request.headers.authorization;
-    if (header && header.startsWith('Bearer ')) {
-      const payload = await this.auth.verifyToken(header.slice('Bearer '.length));
-      request.user = { id: payload.sub, role: payload.role as UserRole };
+    const bearer = header?.startsWith('Bearer ') ? header.slice('Bearer '.length) : null;
+    const token = bearer ?? readCookie(request.headers.cookie, AUTH_COOKIE_NAME);
+    if (token) {
+      try {
+        const payload = await this.auth.verifyToken(token);
+        request.user = { id: payload.sub, role: payload.role as UserRole };
+      } catch (error) {
+        // A stale browser cookie must not prevent a user from reaching the
+        // public login endpoint. Protected endpoints still fail closed.
+        if (!isPublic) throw error;
+      }
     }
     if (!isPublic && !request.user) {
       throw new AppError('UNAUTHENTICATED', 'Authentication required');

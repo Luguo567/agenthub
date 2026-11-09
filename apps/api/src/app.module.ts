@@ -8,6 +8,7 @@ import { IdentityModule } from './identity/identity.module';
 import { CatalogModule } from './catalog/catalog.module';
 import { SearchModule } from './search/search.module';
 import { ExecutionModule } from './execution/execution.module';
+import { MetaController } from './meta/meta.controller';
 import { GlobalExceptionFilter } from './common/global-exception.filter';
 import { JwtGuard } from './identity/jwt.guard';
 
@@ -22,6 +23,7 @@ import { JwtGuard } from './identity/jwt.guard';
     SearchModule,
     ExecutionModule,
   ],
+  controllers: [MetaController],
   providers: [
     { provide: APP_GUARD, useClass: JwtGuard },
     { provide: APP_FILTER, useClass: GlobalExceptionFilter },

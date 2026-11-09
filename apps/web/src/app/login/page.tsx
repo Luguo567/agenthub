@@ -10,6 +10,7 @@ export default function LoginPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [displayName, setDisplayName] = useState('');
+  const [creatorAccount, setCreatorAccount] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -20,13 +21,18 @@ export default function LoginPage() {
     try {
       if (mode === 'register') {
         await apiFetch('/auth/register', {
-          body: { email, password, display_name: displayName },
+          body: {
+            email,
+            password,
+            display_name: displayName,
+            account_type: creatorAccount ? 'creator' : 'user',
+          },
         });
       }
-      const login = await apiFetch<{ access_token: string }>('/auth/login', {
+      await apiFetch<{ authenticated: boolean }>('/auth/login', {
         body: { email, password },
       });
-      setToken(login.access_token);
+      setToken(null);
       router.push('/studio');
     } catch (err) {
       setError(err instanceof HttpError ? err.body.error.message : String(err));
@@ -39,16 +45,31 @@ export default function LoginPage() {
     <div className="mx-auto max-w-sm">
       <h1 className="text-xl font-bold">{mode === 'login' ? '登录' : '注册'}</h1>
       <p className="mt-1 text-xs text-gray-500">
-        第一个注册的用户自动成为平台管理员（MVP 单人运营）。
+        新注册账户默认为普通用户。
       </p>
       <form onSubmit={submit} className="mt-6 space-y-3">
         {mode === 'register' && (
-          <input
-            value={displayName}
-            onChange={(e) => setDisplayName(e.target.value)}
-            placeholder="显示名称"
-            className="w-full rounded-lg border border-gray-300 px-3 py-2"
-          />
+          <>
+            <input
+              value={displayName}
+              onChange={(e) => setDisplayName(e.target.value)}
+              placeholder="显示名称"
+              className="w-full rounded-lg border border-gray-300 px-3 py-2"
+            />
+            <label className="flex items-start gap-2 text-sm text-gray-600">
+              <input
+                type="checkbox"
+                checked={creatorAccount}
+                onChange={(e) => setCreatorAccount(e.target.checked)}
+              />
+              <span>
+                创建创作者账号
+                <span className="mt-0.5 block text-xs text-gray-400">
+                  可以上传和宣传 Agent，但不能绕过平台审核。
+                </span>
+              </span>
+            </label>
+          </>
         )}
         <input
           value={email}

@@ -16,8 +16,9 @@ export interface ChatRequest {
 
 export interface ChatResponse {
   text: string;
-  inputTokens: number;
-  outputTokens: number;
+  /** Null means the provider did not return usage; it is not zero. */
+  inputTokens: number | null;
+  outputTokens: number | null;
   model: string;
   provider: string;
   durationMs: number;

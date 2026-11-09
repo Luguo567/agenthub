@@ -6,7 +6,9 @@ Base URL：`http://localhost:3000/v1`。所有响应带 `x-request-id` 响应头
 { "error": { "code": "VALIDATION_ERROR", "message": "...", "request_id": "req-uuid", "details": {} } }
 ```
 
-## 1. 注册（首个注册用户自动成为 ADMIN）
+## 1. 注册（新注册用户均为 USER）
+
+管理员由受控的离线运维流程设置，参见项目 README；公开注册接口不接受角色指定。
 
 ```bash
 curl -X POST http://localhost:3000/v1/auth/register \

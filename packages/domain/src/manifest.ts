@@ -66,6 +66,31 @@ export const manifestSchema = z.object({
   runtime: z.object({
     kind: z.enum(RUNTIME_KINDS),
     network: z.enum(NETWORK_POLICIES),
+    /**
+     * Configuration metadata only. Values are never part of a Manifest;
+     * creators may declare names and requirements, while users supply secrets
+     * in a trusted runtime configuration flow.
+     */
+    environment: z
+      .object({
+        variables: z
+          .array(
+            z.object({
+              name: z
+                .string()
+                .min(1)
+                .max(128)
+                .regex(/^[A-Z][A-Z0-9_]*$/, 'must be an uppercase environment variable name'),
+              required: z.boolean().default(false),
+              secret: z.boolean().default(false),
+              description: z.string().max(500).optional(),
+            }),
+          )
+          .max(50)
+          .default([]),
+        setup: z.string().max(5000).optional(),
+      })
+      .optional(),
   }),
   workflow: z
     .object({
@@ -105,7 +130,21 @@ export const manifestSchema = z.object({
     financial_or_medical_advice: z.boolean(),
     requires_human_review: z.boolean(),
   }),
-});
+  /**
+   * DECLARATIVE_WORKFLOW 的本质是"声明式步骤"（设计文档 §4.1）：
+   * 不带可执行步骤的声明式工作流只能在运行期报错，必须在登记时拒绝。
+   * 其他商品类型（PROMPT_PACKAGE 等）不依赖 workflow，不强制。
+   */
+})
+  .superRefine((m, ctx) => {
+    if (m.artifact_type === 'DECLARATIVE_WORKFLOW' && !m.workflow?.steps?.length) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['workflow'],
+        message: 'DECLARATIVE_WORKFLOW requires at least one executable workflow step',
+      });
+    }
+  });
 
 export type Manifest = z.infer<typeof manifestSchema>;
 export type ManifestInputField = z.infer<typeof ioField>;

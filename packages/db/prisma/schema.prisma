@@ -94,6 +94,7 @@ model User {
   orgMemberships OrganizationMember[]
   auditLogs      AuditLog[]
   runs           Run[]
+  installations  AgentInstallation[]
 
   @@map("users")
 }
@@ -185,6 +186,7 @@ model AgentVersion {
   demos               Demo[]
   dependencies        AgentDependency[]
   runs                Run[]
+  installations       AgentInstallation[]
 
   @@unique([agentId, version])
   @@index([agentId])
@@ -271,6 +273,24 @@ model AgentDependency {
   @@map("dependencies")
 }
 
+/** A user's idempotent hosted installation of a published Agent version. */
+model AgentInstallation {
+  id             String   @id @default(cuid())
+  userId         String   @map("user_id")
+  agentVersionId String   @map("agent_version_id")
+  installMode    String   @default("hosted") @map("install_mode")
+  configJson     Json?    @map("config_json")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  user         User         @relation(fields: [userId], references: [id])
+  agentVersion AgentVersion @relation(fields: [agentVersionId], references: [id])
+
+  @@unique([userId, agentVersionId])
+  @@index([userId, updatedAt])
+  @@map("agent_installations")
+}
+
 model AuditLog {
   id           String   @id @default(cuid())
   actorId      String?  @map("actor_id")
@@ -302,6 +322,9 @@ model Run {
   errorCode       String?   @map("error_code")
   errorMessage    String?   @map("error_message")
   traceId         String?   @map("trace_id")
+  executorOwner   String?   @map("executor_owner")
+  leaseExpiresAt  DateTime? @map("lease_expires_at")
+  lastHeartbeatAt DateTime? @map("last_heartbeat_at")
   startedAt       DateTime? @map("started_at")
   finishedAt      DateTime? @map("finished_at")
   createdAt       DateTime  @default(now()) @map("created_at")
@@ -312,6 +335,7 @@ model Run {
 
   @@index([requesterId])
   @@index([agentVersionId])
+  @@index([status, leaseExpiresAt])
   @@map("runs")
 }
 

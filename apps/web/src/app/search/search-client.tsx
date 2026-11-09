@@ -16,6 +16,8 @@ interface SearchItem {
   can_download: boolean;
   can_modify: boolean;
   pricing_mode: string;
+  runtime_kind: string;
+  can_install: boolean;
   data_sensitivity: string;
   published_at: string;
   last_verified_at: string | null;
@@ -153,6 +155,7 @@ export default function SearchClient({ initialQ }: { initialQ: string }) {
               {!item.last_verified_at && <span>暂无平台验证记录</span>}
               {item.can_modify && <span>可修改</span>}
               {item.can_download && <span>可下载</span>}
+              {item.can_install && <span className="text-green-700">支持一键安装</span>}
             </div>
           </Link>
         ))}

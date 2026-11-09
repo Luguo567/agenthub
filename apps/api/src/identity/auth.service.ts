@@ -15,7 +15,12 @@ export class AuthService {
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
-  async register(input: { email: string; password: string; displayName: string }) {
+  async register(input: {
+    email: string;
+    password: string;
+    displayName: string;
+    accountType?: 'user' | 'creator';
+  }) {
     const email = input.email.trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       throw new AppError('VALIDATION_ERROR', 'A valid email address is required');
@@ -28,10 +33,8 @@ export class AuthService {
     }
     const existing = await this.prisma.user.findUnique({ where: { email } });
     if (existing) throw new AppError('CONFLICT', 'Email already registered');
-    const count = await this.prisma.user.count();
-    // MVP 单人运营（设计文档 §5.1）：首个注册用户即平台管理员
-    const role = count === 0 ? 'ADMIN' : 'USER';
     const passwordHash = await bcrypt.hash(input.password, 10);
+    const role = input.accountType === 'creator' ? 'CREATOR' : 'USER';
     const user = await this.prisma.user.create({
       data: { email, passwordHash, displayName: input.displayName.trim(), role },
     });
@@ -51,11 +54,31 @@ export class AuthService {
     return { access_token: token, token_type: 'Bearer', expires_in: TOKEN_TTL_SECONDS };
   }
 
+  /**
+   * Verify the signature first, then reload the account from the database.
+   * Roles and suspension state are mutable administrative data; trusting the
+   * copy embedded in a long-lived JWT would let a suspended account continue
+   * using protected endpoints until token expiry.
+   */
   async verifyToken(token: string): Promise<{ sub: string; role: string }> {
+    let payload: { sub?: unknown };
     try {
-      return jwt.verify(token, this.config.JWT_SECRET) as { sub: string; role: string };
+      payload = jwt.verify(token, this.config.JWT_SECRET) as { sub?: unknown };
     } catch {
       throw new AppError('UNAUTHENTICATED', 'Invalid or expired token');
     }
+    if (typeof payload.sub !== 'string' || !payload.sub) {
+      throw new AppError('UNAUTHENTICATED', 'Invalid or expired token');
+    }
+    // Database failures are intentionally allowed to propagate as server
+    // errors instead of being mislabeled as a client authentication failure.
+    const user = await this.prisma.user.findUnique({
+      where: { id: payload.sub },
+      select: { id: true, role: true, status: true },
+    });
+    if (!user || user.status !== 'ACTIVE') {
+      throw new AppError('UNAUTHENTICATED', 'Invalid or expired token');
+    }
+    return { sub: user.id, role: user.role };
   }
 }

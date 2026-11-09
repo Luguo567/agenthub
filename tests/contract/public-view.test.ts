@@ -13,6 +13,16 @@ const validManifest = {
   outputs: [{ name: 'practice_plan', type: 'markdown', required: true }],
   model_compatibility: [{ provider: 'glm', models: ['glm-4-flash'], status: 'declared' }],
   runtime: { kind: 'agenthub_hosted', network: 'allowlisted' },
+  workflow: {
+    steps: [
+      {
+        type: 'llm',
+        name: 'practice_plan',
+        prompt_template: '为 {{input.instrument}} 初学者生成练习计划。',
+        input_mapping: {},
+      },
+    ],
+  },
   dependencies: [],
   license: {
     mode: 'personal_modification',

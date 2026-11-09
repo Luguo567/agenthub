@@ -31,6 +31,10 @@ export class GlmProviderAdapter implements ModelProviderAdapter {
   }
 
   async chat(req: ChatRequest): Promise<ChatResponse> {
+    // 出站守卫：测试环境禁止任何真实模型外联（即使适配器被意外构造出来）
+    if (process.env.NODE_ENV === 'test') {
+      throw new AppError('PROVIDER_ERROR', 'Real model outbound is forbidden in test environment');
+    }
     const start = Date.now();
     let res: Response;
     try {
@@ -64,8 +68,8 @@ export class GlmProviderAdapter implements ModelProviderAdapter {
     const text = data.choices?.[0]?.message?.content ?? '';
     return {
       text,
-      inputTokens: data.usage?.prompt_tokens ?? 0,
-      outputTokens: data.usage?.completion_tokens ?? 0,
+      inputTokens: data.usage?.prompt_tokens ?? null,
+      outputTokens: data.usage?.completion_tokens ?? null,
       model: this.config.GLM_MODEL,
       provider: this.id,
       durationMs: Date.now() - start,
@@ -74,6 +78,9 @@ export class GlmProviderAdapter implements ModelProviderAdapter {
 
   async embed(req: EmbedRequest): Promise<EmbedResponse> {
     // embedding-3（ADR-005）；pgvector 语义检索启用前此方法仅保证接口就绪
+    if (process.env.NODE_ENV === 'test') {
+      throw new AppError('PROVIDER_ERROR', 'Real model outbound is forbidden in test environment');
+    }
     let res: Response;
     try {
       res = await fetch(`${this.config.GLM_BASE_URL}embeddings`, {

@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { apiFetch, getToken } from '@/lib/api';
+import { apiFetch, HttpError } from '@/lib/api';
 
 interface MyAgent {
   id: string;
@@ -14,6 +14,19 @@ interface MyAgent {
   moderationStatus: string;
   updatedAt: string;
   currentVersion: { version: string; status: string } | null;
+}
+
+interface InstalledAgent {
+  id: string;
+  agent_id: string;
+  agent_version_id: string;
+  slug: string;
+  title: string;
+  summary: string;
+  version: string;
+  install_mode: string;
+  installed_at: string;
+  updated_at: string;
 }
 
 const STATUS_STYLE: Record<string, string> = {
@@ -27,16 +40,32 @@ const STATUS_STYLE: Record<string, string> = {
 export default function StudioPage() {
   const router = useRouter();
   const [agents, setAgents] = useState<MyAgent[] | null>(null);
+  const [installed, setInstalled] = useState<InstalledAgent[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!getToken()) {
-      router.replace('/login');
-      return;
-    }
-    apiFetch<MyAgent[]>('/studio/agents')
-      .then(setAgents)
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : '加载失败'));
+    let cancelled = false;
+    Promise.all([
+      apiFetch<MyAgent[]>('/studio/agents'),
+      apiFetch<InstalledAgent[]>('/studio/installed'),
+    ])
+      .then(([mine, installedAgents]) => {
+        if (!cancelled) {
+          setAgents(mine);
+          setInstalled(installedAgents);
+        }
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        if (err instanceof HttpError && err.status === 401) {
+          router.replace('/login');
+          return;
+        }
+        setError(err instanceof Error ? err.message : '加载失败');
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [router]);
 
   if (error) return <p className="text-sm text-red-600">{error}（请先登录）</p>;
@@ -93,6 +122,33 @@ export default function StudioPage() {
             )}
           </tbody>
         </table>
+      </div>
+
+      <div className="mt-10">
+        <h2 className="text-lg font-semibold">已安装的托管 Agent</h2>
+        <p className="mt-1 text-sm text-gray-500">安装后可以直接打开详情页试运行；不会在电脑上静默执行未知代码。</p>
+        <div className="mt-4 space-y-3">
+          {installed?.map((item) => (
+            <Link
+              key={item.id}
+              href={`/agents/${item.slug}`}
+              className="block rounded-xl border bg-white p-4 hover:border-gray-400"
+            >
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <h3 className="font-medium">{item.title}</h3>
+                  <p className="mt-1 text-sm text-gray-600">{item.summary}</p>
+                </div>
+                <span className="text-xs text-gray-500">v{item.version} · {item.install_mode}</span>
+              </div>
+            </Link>
+          ))}
+          {installed && installed.length === 0 && (
+            <p className="rounded-xl border border-dashed p-6 text-sm text-gray-500">
+              还没有安装商品。去搜索页选择一个支持托管运行的 Agent。
+            </p>
+          )}
+        </div>
       </div>
     </div>
   );

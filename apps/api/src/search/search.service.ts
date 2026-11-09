@@ -107,6 +107,9 @@ export class SearchService {
         ? testedAt.reduce((m, d) => (d > m ? d : m))
         : null;
 
+      const manifest = a.currentVersion?.manifestJson as unknown as Manifest | null;
+      const canInstall =
+        manifest?.runtime?.kind === 'agenthub_hosted' && manifest.pricing?.mode === 'free';
       return {
         id: a.id,
         slug: a.slug,
@@ -114,7 +117,7 @@ export class SearchService {
         summary: a.summary,
         artifact_type: a.artifactType,
         creator: a.owner.displayName,
-        task_categories: (a.currentVersion?.manifestJson as unknown as Manifest)?.task_categories ?? [],
+        task_categories: manifest?.task_categories ?? [],
         model_compatibility: claims.map((c) => ({
           provider: c.provider,
           model: c.model,
@@ -123,7 +126,9 @@ export class SearchService {
         can_download: a.currentVersion?.license?.canDownload ?? false,
         can_modify: a.currentVersion?.license?.canModify ?? false,
         pricing_mode:
-          (a.currentVersion?.manifestJson as unknown as Manifest)?.pricing?.mode ?? 'unknown',
+          manifest?.pricing?.mode ?? 'unknown',
+        runtime_kind: manifest?.runtime?.kind ?? 'unknown',
+        can_install: canInstall,
         data_sensitivity:
           (a.currentVersion?.manifestJson as unknown as Manifest)?.risk?.data_sensitivity ?? 'unknown',
         published_at: a.currentVersion?.publishedAt ?? a.updatedAt,

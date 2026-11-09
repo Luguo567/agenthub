@@ -8,8 +8,8 @@ interface UsageEvent {
   stepName?: string;
   provider: string;
   model: string;
-  inputTokens?: number;
-  outputTokens?: number;
+  inputTokens?: number | null;
+  outputTokens?: number | null;
   durationMs: number;
 }
 
@@ -37,6 +37,7 @@ const STATUS_STYLE: Record<string, string> = {
 export default function RunClient({ runId }: { runId: string }) {
   const [run, setRun] = useState<Run | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [cancelBusy, setCancelBusy] = useState(false);
 
   useEffect(() => {
     let stopped = false;
@@ -69,6 +70,18 @@ export default function RunClient({ runId }: { runId: string }) {
     };
   }, [runId]);
 
+  async function cancel() {
+    setCancelBusy(true);
+    try {
+      await apiFetch(`/runs/${runId}/cancel`, { method: 'POST', body: {} });
+      setRun((prev) => (prev ? { ...prev, status: 'cancelled' } : prev));
+    } catch {
+      // 409 = 已结束；交给下一次轮询纠正状态
+    } finally {
+      setCancelBusy(false);
+    }
+  }
+
   if (error) return <p className="rounded-xl border border-dashed p-10 text-center text-gray-500">{error}</p>;
   if (!run) return <p className="text-gray-500">加载中…</p>;
 
@@ -77,6 +90,16 @@ export default function RunClient({ runId }: { runId: string }) {
       <div className="flex items-center gap-3">
         <h1 className="text-xl font-bold">运行 {run.id}</h1>
         <span className={`rounded px-2 py-0.5 text-xs ${STATUS_STYLE[run.status] ?? ''}`}>{run.status}</span>
+        {(run.status === 'queued' || run.status === 'running') && (
+          <button
+            type="button"
+            onClick={cancel}
+            disabled={cancelBusy}
+            className="rounded-lg border border-red-200 px-3 py-1 text-xs text-red-600 hover:bg-red-50 disabled:opacity-50"
+          >
+            {cancelBusy ? '取消中…' : '取消运行'}
+          </button>
+        )}
       </div>
       {run.errorMessage && (
         <p className="mt-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">

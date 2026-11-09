@@ -1,5 +1,5 @@
 import type { Metadata } from 'next';
-import Link from 'next/link';
+import Nav from './nav';
 import './globals.css';
 
 export const metadata: Metadata = {
@@ -11,19 +11,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="zh-CN">
       <body className="min-h-screen bg-gray-50 text-gray-900">
-        <header className="border-b bg-white">
-          <nav className="mx-auto flex max-w-6xl items-center gap-6 px-4 py-3">
-            <Link href="/" className="text-lg font-bold">
-              AgentHub
-            </Link>
-            <Link href="/search" className="text-sm text-gray-600 hover:text-gray-900">
-              搜索
-            </Link>
-            <Link href="/studio" className="text-sm text-gray-600 hover:text-gray-900">
-              创作者工作台
-            </Link>
-          </nav>
-        </header>
+        <Nav />
         <main className="mx-auto max-w-6xl px-4 py-8">{children}</main>
       </body>
     </html>

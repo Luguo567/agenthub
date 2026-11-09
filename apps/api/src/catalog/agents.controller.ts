@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post, Req } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, HttpStatus, Param, Patch, Post, Req } from '@nestjs/common';
 import type { FastifyRequest } from 'fastify';
 import { Actor } from '@agenthub/domain';
 import { CurrentUser, Public, requireActor } from '../common/decorators';
@@ -35,6 +35,12 @@ export class AgentsController {
   }
 
   @Public()
+  @Get('agents/:agentId/download')
+  download(@CurrentUser() actor?: Actor, @Param('agentId') agentId?: string) {
+    return this.catalog.downloadPackage(actor ?? undefined, String(agentId));
+  }
+
+  @Public()
   @Get('agents/by-slug/:slug')
   getBySlug(@CurrentUser() actor?: Actor, @Param('slug') slug?: string) {
     return this.catalog.getAgentBySlug(actor ?? undefined, String(slug));
@@ -43,6 +49,20 @@ export class AgentsController {
   @Get('studio/agents')
   listMine(@CurrentUser() actor?: Actor) {
     return this.catalog.listMine(requireActor(actor));
+  }
+
+  @Get('studio/installed')
+  listInstalled(@CurrentUser() actor?: Actor) {
+    return this.catalog.listInstalled(requireActor(actor));
+  }
+
+  @Post('agents/:agentId/install')
+  install(
+    @CurrentUser() actor?: Actor,
+    @Param('agentId') agentId?: string,
+    @Req() req?: FastifyRequest,
+  ) {
+    return this.catalog.installAgent(requireActor(actor), String(agentId), String(req!.id));
   }
 
   @Post('agent-versions/:versionId/demos')
@@ -126,5 +146,16 @@ export class AgentsController {
     @Req() req?: FastifyRequest,
   ) {
     return this.catalog.deprecate(requireActor(actor), String(versionId), String(req!.id));
+  }
+
+  /** 200：下架是状态迁移而非资源创建 */
+  @Post('agents/:agentId/delist')
+  @HttpCode(HttpStatus.OK)
+  delist(
+    @CurrentUser() actor?: Actor,
+    @Param('agentId') agentId?: string,
+    @Req() req?: FastifyRequest,
+  ) {
+    return this.catalog.delist(requireActor(actor), String(agentId), String(req!.id));
   }
 }

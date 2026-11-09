@@ -22,6 +22,16 @@ const validManifest = {
     { provider: 'glm', models: ['glm-5.3-flash'], status: 'declared' },
   ],
   runtime: { kind: 'agenthub_hosted', network: 'allowlisted' },
+  workflow: {
+    steps: [
+      {
+        type: 'llm',
+        name: 'practice_plan',
+        prompt_template: '为 {{input.instrument}} 初学者生成 {{input.available_minutes}} 分钟练习计划。',
+        input_mapping: {},
+      },
+    ],
+  },
   license: {
     mode: 'personal_modification',
     can_download: true,
@@ -72,8 +82,10 @@ describe('Manifest v1 契约', () => {
   });
 
   it('拒绝缺少 required 字段的输入定义', () => {
-    const inputs = [...validManifest.inputs];
-    delete (inputs[0] as Record<string, unknown>).required;
+    // 不改共享夹具（此前 delete 直接污染了 validManifest.inputs[0]，连坐后续用例）
+    const inputs = validManifest.inputs.map((f, idx) =>
+      idx === 0 ? { name: f.name, type: f.type } : f,
+    );
     const result = validateManifest({ ...validManifest, inputs });
     expect(result.ok).toBe(false);
     if (!result.ok) {
@@ -89,6 +101,73 @@ describe('Manifest v1 契约', () => {
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.issues.some((i) => i.path.startsWith('inputs.0.name'))).toBe(true);
+    }
+  });
+
+  it('DECLARATIVE_WORKFLOW 缺少可执行步骤时拒绝登记（回归：默认样例缺 workflow）', () => {
+    const { workflow: _omitted, ...withoutWorkflow } = validManifest;
+    const result = validateManifest(withoutWorkflow);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.issues.some((i) => i.path === 'workflow')).toBe(true);
+    }
+  });
+
+  it('DECLARATIVE_WORKFLOW 的 workflow.steps 为空数组同样拒绝', () => {
+    const result = validateManifest({
+      ...validManifest,
+      workflow: { steps: [] },
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.issues.some((i) => i.path === 'workflow')).toBe(true);
+    }
+  });
+
+  it('非声明式商品类型不强制 workflow（PROMPT_PACKAGE 可无步骤）', () => {
+    const { workflow: _omitted, ...withoutWorkflow } = validManifest;
+    const result = validateManifest({
+      ...withoutWorkflow,
+      artifact_type: 'PROMPT_PACKAGE',
+    });
+    expect(result.ok).toBe(true);
+  });
+
+  it('接受配置环境元数据但不要求携带真实密钥', () => {
+    const result = validateManifest({
+      ...validManifest,
+      runtime: {
+        kind: 'agenthub_hosted',
+        network: 'allowlisted',
+        environment: {
+          variables: [
+            { name: 'GLM_API_KEY', required: true, secret: true, description: '模型服务密钥' },
+            { name: 'NEWS_REGION', required: false, secret: false },
+          ],
+        },
+      },
+    });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.value.runtime.environment?.variables[0].name).toBe('GLM_API_KEY');
+    }
+  });
+
+  it('拒绝把环境变量值写入配置元数据', () => {
+    const result = validateManifest({
+      ...validManifest,
+      runtime: {
+        kind: 'agenthub_hosted',
+        network: 'allowlisted',
+        environment: {
+          variables: [{ name: 'GLM_API_KEY', value: 'secret-value' }],
+        },
+      },
+    });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(JSON.stringify(result.value)).not.toContain('secret-value');
+      expect((result.value.runtime.environment?.variables[0] as Record<string, unknown>).value).toBeUndefined();
     }
   });
 });

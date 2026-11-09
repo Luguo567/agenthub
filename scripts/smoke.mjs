@@ -1,8 +1,22 @@
 import { withSmokeApi } from './smoke-api.mjs';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 await withSmokeApi(runSmoke);
 
-async function runSmoke(BASE) {
+/** 轮询至终态（succeeded/failed/cancelled）；超时返回 null */
+async function pollRun(BASE, headers, runId, timeoutMs = 15000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const res = await fetch(`${BASE}/runs/${runId}`, { headers });
+    const run = await res.json();
+    if (['succeeded', 'failed', 'cancelled'].includes(run.status)) return run;
+    await new Promise((ok) => setTimeout(ok, 300));
+  }
+  return null;
+}
+
+async function runSmoke(BASE, schemaUrl) {
   let failed = 0;
   function check(name, cond, extra) {
     if (cond) {
@@ -16,15 +30,40 @@ async function runSmoke(BASE) {
   const email = `owner-${Date.now()}@example.com`;
   const password = 'dev-password-123';
 
-  // 1. 注册：首个用户应为 ADMIN
-  const registerRes = await fetch(`${BASE}/auth/register`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ email, password, display_name: 'Owen' }),
-  });
+  // 1. 公开注册始终为普通用户；仅在隔离测试 schema 中离线提升该夹具。
+  const [registerRes, simultaneousRes] = await Promise.all([
+    fetch(`${BASE}/auth/register`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email, password, display_name: 'Owen', role: 'ADMIN' }),
+    }),
+    fetch(`${BASE}/auth/register`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: `parallel-${Date.now()}@example.com`, password, display_name: 'Parallel', role: 'ADMIN' }),
+    }),
+  ]);
   const register = await registerRes.json();
+  const simultaneous = await simultaneousRes.json();
   check('register 201', registerRes.status === 201, register);
-  check('首个注册用户 role=ADMIN', register.role === 'ADMIN', register);
+  check('首个注册用户 role=USER', register.role === 'USER', register);
+  check('并发注册均为 USER，忽略客户端角色', simultaneousRes.status === 201 && simultaneous.role === 'USER', simultaneous);
+  const creatorEmail = `creator-${Date.now()}@example.com`;
+  const creatorRegisterRes = await fetch(`${BASE}/auth/register`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ email: creatorEmail, password, display_name: 'Creator', account_type: 'creator' }),
+  });
+  const creatorRegister = await creatorRegisterRes.json();
+  check(
+    '创作者注册返回 CREATOR 且不是审核角色',
+    creatorRegisterRes.status === 201 && creatorRegister.role === 'CREATOR',
+    creatorRegister,
+  );
+  if (registerRes.status !== 201 || register.role !== 'USER' || !register.id) {
+    throw new Error('Cannot prepare administrator fixture: registration failed');
+  }
+  execFileSync(process.execPath, [fileURLToPath(new URL('./admin-promote.mjs', import.meta.url)),
+    '--user-id', register.id, '--operator', 'smoke-test', '--confirm-promote'], {
+    env: { ...process.env, AGENTHUB_ADMIN_DATABASE_URL: schemaUrl }, stdio: 'inherit', windowsHide: true,
+  });
 
   // 2. 登录
   const loginRes = await fetch(`${BASE}/auth/login`, {
@@ -39,6 +78,37 @@ async function runSmoke(BASE) {
   const H = { 'content-type': 'application/json', authorization: `Bearer ${token}` };
   // 无请求体的 POST 不能带 content-type: application/json，否则 Fastify 400
   const H_AUTH = { authorization: `Bearer ${token}` };
+
+  // Browser session path: the response body must not expose a bearer token to
+  // page JavaScript; the HttpOnly cookie is the browser credential instead.
+  const browserLoginRes = await fetch(`${BASE}/auth/login`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-agenthub-session': 'cookie',
+      origin: 'http://127.0.0.1:3001',
+    },
+    body: JSON.stringify({ email, password }),
+  });
+  const browserLogin = await browserLoginRes.json();
+  const setCookie = browserLoginRes.headers.get('set-cookie') ?? '';
+  const browserCookie = setCookie.split(';', 1)[0];
+  check(
+    '浏览器登录只返回会话状态并设置 HttpOnly Cookie',
+    browserLoginRes.status === 201 && browserLogin.authenticated === true &&
+      !('access_token' in browserLogin) && setCookie.includes('HttpOnly'),
+    { status: browserLoginRes.status, body: browserLogin, hasHttpOnly: setCookie.includes('HttpOnly') },
+  );
+  const cookieMeRes = await fetch(`${BASE}/auth/me`, {
+    headers: { cookie: browserCookie, origin: 'http://127.0.0.1:3001' },
+  });
+  const cookieMe = await cookieMeRes.json();
+  check('HttpOnly Cookie 可访问当前身份', cookieMeRes.status === 200 && cookieMe.id === register.id, cookieMe);
+  const csrfProbe = await fetch(`${BASE}/auth/logout`, {
+    method: 'POST',
+    headers: { cookie: browserCookie, origin: 'https://evil.example' },
+  });
+  check('不受信任 Origin 的 Cookie 修改请求被拒绝', csrfProbe.status === 403, await csrfProbe.json());
 
   // 3. 当前身份
   const meRes = await fetch(`${BASE}/auth/me`, { headers: H });
@@ -72,7 +142,25 @@ async function runSmoke(BASE) {
     ],
     outputs: [{ name: 'practice_plan', type: 'markdown', required: true }],
     model_compatibility: [{ provider: 'glm', models: ['glm-5.3-flash'], status: 'declared' }],
-    runtime: { kind: 'agenthub_hosted', network: 'allowlisted' },
+    runtime: {
+      kind: 'agenthub_hosted',
+      network: 'allowlisted',
+      environment: {
+        variables: [
+          { name: 'GLM_API_KEY', required: true, secret: true, description: '模型服务密钥' },
+        ],
+      },
+    },
+    workflow: {
+      steps: [
+        {
+          type: 'llm',
+          name: 'practice_plan',
+          prompt_template: '为 {{input.instrument}} 初学者生成 {{input.available_minutes}} 分钟练习计划。',
+          input_mapping: {},
+        },
+      ],
+    },
     license: {
       mode: 'personal_modification',
       can_download: true,
@@ -171,6 +259,47 @@ async function runSmoke(BASE) {
   check('发布+公开后匿名可见 200', anon2.status === 200 && anon2Body.moderationStatus === 'PUBLISHED', anon2Body);
   check('详情包含许可证模式', anon2Body.currentVersion?.license?.mode === 'personal_modification', anon2Body.currentVersion?.license);
 
+  // 9b. 下载配置包与一键安装：只返回配置元数据，不执行本地代码；安装记录必须幂等
+  const packageRes = await fetch(`${BASE}/agents/${agentId}/download`);
+  const agentPackage = await packageRes.json();
+  check(
+    '公开商品可下载 agenthub.package.v1 配置包',
+    packageRes.status === 200 &&
+      agentPackage.package_version === 'agenthub.package.v1' &&
+      agentPackage.integrity?.manifest_sha256 === agent.currentVersion?.contentHash &&
+      agentPackage.manifest?.runtime?.environment?.variables?.[0]?.name === 'GLM_API_KEY',
+    agentPackage,
+  );
+  const installRes = await fetch(`${BASE}/agents/${agentId}/install`, {
+    method: 'POST',
+    headers: H,
+    body: JSON.stringify({}),
+  });
+  const installation = await installRes.json();
+  check(
+    '免费托管商品可一键安装',
+    installRes.status === 201 && installation.status === 'READY' && installation.install_mode === 'hosted',
+    installation,
+  );
+  const installAgainRes = await fetch(`${BASE}/agents/${agentId}/install`, {
+    method: 'POST',
+    headers: H,
+    body: JSON.stringify({}),
+  });
+  const installAgain = await installAgainRes.json();
+  check(
+    '重复安装幂等且不创建重复记录',
+    installAgainRes.status === 201 && installAgain.already_installed === true,
+    installAgain,
+  );
+  const installedListRes = await fetch(`${BASE}/studio/installed`, { headers: H });
+  const installedList = await installedListRes.json();
+  check(
+    '工作台能看到已安装商品',
+    installedListRes.status === 200 && installedList.some((item) => item.agent_id === agentId),
+    installedList,
+  );
+
   // 10. 阶段 B：搜索（可解释匹配 + 未验证声明标注）
   const searchRes = await fetch(`${BASE}/search/agents?q=${encodeURIComponent('练习计划')}`);
   const search = await searchRes.json();
@@ -187,6 +316,11 @@ async function runSmoke(BASE) {
     searchRes.status === 200 &&
       search.items?.[0]?.unverified_claims?.some((c) => c.provider === 'glm' && c.model === 'glm-5.3-flash'),
     search.items?.[0]?.unverified_claims,
+  );
+  check(
+    '搜索结果标注支持一键安装',
+    searchRes.status === 200 && search.items?.[0]?.can_install === true,
+    search.items?.[0],
   );
 
   const filterRes = await fetch(`${BASE}/search/agents?can_modify=true`);
@@ -375,25 +509,30 @@ async function runSmoke(BASE) {
       input: { instrument: 'piano', student_level: 'beginner', available_minutes: 30 },
     }),
   });
-  const run = await runRes.json();
-  check('运行 201 且同步完成', runRes.status === 201 && run.status === 'succeeded', run);
+  const queued = await runRes.json();
+  check(
+    '发起运行 202 + 返回 run id（§9 长任务契约）',
+    runRes.status === 202 && typeof queued.id === 'string' && queued.id.length > 10,
+    { status: runRes.status, body: queued },
+  );
+  const run = await pollRun(BASE, H_AUTH, queued.id);
+  check('运行最终 succeeded', run?.status === 'succeeded', run);
   check(
     '输出非空（真实模型或 Mock）',
-    run.status === 'succeeded' &&
-      typeof run.outputJson?.practice_plan === 'string' &&
+    typeof run?.outputJson?.practice_plan === 'string' &&
       run.outputJson.practice_plan.trim().length > 10,
-    run.outputJson,
+    run?.outputJson,
   );
   check(
     'usage_events 已记录（tokens > 0）',
-    (run.usageEvents ?? []).length === 1 && run.usageEvents[0].inputTokens > 0,
-    run.usageEvents,
+    (run?.usageEvents ?? []).length === 1 && run.usageEvents[0].inputTokens > 0,
+    run?.usageEvents,
   );
 
-  const runGetRes = await fetch(`${BASE}/runs/${run.id}`, { headers: H_AUTH });
+  const runGetRes = await fetch(`${BASE}/runs/${queued.id}`, { headers: H_AUTH });
   check('查询运行 200', runGetRes.status === 200, runGetRes.status);
 
-  const cancelRes = await fetch(`${BASE}/runs/${run.id}/cancel`, { method: 'POST', headers: H_AUTH });
+  const cancelRes = await fetch(`${BASE}/runs/${queued.id}/cancel`, { method: 'POST', headers: H_AUTH });
   check('取消已完成运行 409', cancelRes.status === 409, cancelRes.status);
 
   const badRunRes = await fetch(`${BASE}/runs`, {
